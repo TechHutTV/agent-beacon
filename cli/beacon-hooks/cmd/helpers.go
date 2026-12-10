@@ -63,13 +63,18 @@ func readStdinJSON() (map[string]interface{}, error) {
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
 		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
-			(declaredPlatform == "devin-desktop" && runsUnderDevin(input) && devinRecordsCascadeHook(hookCommand))
+			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
 	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun)
+	compatSource := ""
+	if declaredPlatform == "claude" && platformFlag == devinCLIPlatform {
+		compatSource = declaredPlatform
+	}
+	logging.SetCompatHookSource(compatSource)
 	return input, err
 }
 

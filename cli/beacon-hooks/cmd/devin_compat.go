@@ -68,38 +68,39 @@ func devinRecordsThisHook(command string, input map[string]interface{}) bool {
 	return settingsFileRunsHook(devinUserConfigPath(), event, command, devinCLIPlatform, "devin")
 }
 
+// runsCascadeUnderDevin reports whether a Cascade hook (~/.codeium/windsurf/hooks.json) is being
+// executed by Devin CLI or Devin Local rather than by legacy Windsurf/Cascade.
+//
+// Because Cascade payloads never carry a `.jsonl` transcript_path, DEVIN_PROJECT_DIR alone cannot
+// distinguish a real Devin hook run from a legacy Cascade IDE launched with an inherited variable.
+// Devin's hook runner always sets DEVIN_PROJECT_DIR, CLAUDE_PROJECT_DIR (to the same project path),
+// and DEVIN_TRACEPARENT together (measured on Devin CLI 3000.16.16, whereas Devin's exec shell sets
+// neither DEVIN_PROJECT_DIR nor CLAUDE_PROJECT_DIR). Requiring all three ensures a legacy Cascade
+// session is never silently suppressed.
+func runsCascadeUnderDevin() bool {
+	devinDir := strings.TrimSpace(os.Getenv("DEVIN_PROJECT_DIR"))
+	if devinDir == "" {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("CLAUDE_PROJECT_DIR")) != devinDir {
+		return false
+	}
+	return strings.TrimSpace(os.Getenv("DEVIN_TRACEPARENT")) != ""
+}
+
 // devinRecordsCascadeHook reports whether Beacon's own Devin CLI hooks in ~/.config/devin/config.json
-// already cover the Cascade hook subcommand Devin Local (or Devin CLI) is running from
-// ~/.codeium/windsurf/hooks.json.
+// already record live events for the Cascade hook subcommand Devin Local (or Devin CLI) is running
+// from ~/.codeium/windsurf/hooks.json.
 //
-// Since Devin Desktop 3.16, Devin Local runs the Devin CLI engine and executes both
-// ~/.config/devin/config.json (devin-cli) and ~/.codeium/windsurf/hooks.json (devin-desktop) with
-// DEVIN_PROJECT_DIR set. Without suppression, prompts, shell commands, and replies are logged a
-// second time under devin-desktop beside the complete devin-cli record.
-//
-// Legacy Cascade never sets DEVIN_PROJECT_DIR (so runsUnderDevin is false), and a machine without
-// Beacon's Devin CLI user hooks keeps recording via the Cascade hooks so no events are lost.
+// Only prompt-submit, pre-tool, and post-tool are suppressed here because Devin CLI's own hooks
+// record those events live. post_cascade_response (`cascade-response`) is intentionally kept: Devin's
+// Stop hook carries no assistant reply text, so suppressing cascade-response would drop the live
+// agent.message until a later `beacon endpoint devin sync`.
 func devinRecordsCascadeHook(command string) bool {
 	switch command {
 	case "prompt-submit", "pre-tool", "post-tool":
 		return devinRecordsThisHook(command, nil)
-	case "cascade-response":
-		// Devin's Stop hook marks turn completion and devin sync records the assistant's reply under
-		// devin-cli; suppressing post_cascade_response when Stop is wired keeps the session under one
-		// harness name without duplicating the reply.
-		return devinRecordsThisHook("stop", nil)
 	default:
 		return false
 	}
-}
-
-// applyCompatHookSource tags events that arrived via a foreign hook configuration relabelled to
-// devin-cli (e.g. Devin executing ~/.claude/settings.json). Session sync's LiveCoverage checks
-// this marker so a session recorded only through Claude Code's matcher-narrowed hooks is not
-// treated as having full native Devin hook coverage.
-func applyCompatHookSource(fields map[string]interface{}) {
-	if fields == nil || declaredPlatform == "" || declaredPlatform == platformFlag || platformFlag != devinCLIPlatform {
-		return
-	}
-	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"beacon_compat_source": declaredPlatform})
 }

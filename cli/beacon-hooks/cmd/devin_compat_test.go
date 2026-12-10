@@ -54,7 +54,10 @@ func setupDevinCompatRun(t *testing.T, command string) string {
 	logPath := setupCursorCompatRun(t, "claude", command)
 	t.Setenv("DEVIN_PROJECT_DIR", "/repo")
 	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
-	t.Cleanup(func() { duplicateDevinRun = false })
+	t.Cleanup(func() {
+		duplicateDevinRun = false
+		logging.SetCompatHookSource("")
+	})
 	return logPath
 }
 
@@ -210,12 +213,13 @@ func TestDevinPostToolUseFailureFromClaudeHooksIsNotSuppressedAndLogsToolFailed(
 	if got := leaf(event, "harness", "name"); got != devinCLIPlatform {
 		t.Fatalf("harness.name = %q, want %s", got, devinCLIPlatform)
 	}
-	if got := leaf(event, "raw", "beacon_compat_source"); got != "claude" {
-		t.Fatalf("raw.beacon_compat_source = %q, want claude", got)
+	if got := leaf(event, "harness", "compat_source"); got != "claude" {
+		t.Fatalf("harness.compat_source = %q, want claude", got)
 	}
 }
 
-// Relabelled events from Claude's hook config carry raw.beacon_compat_source so session sync's
+// Relabelled events from Claude's hook config carry harness.compat_source (stamped by the logger
+// on every event, surviving >64 KiB raw trimming and auto-share events) so session sync's
 // LiveCoverage does not treat Claude's matcher-narrowed hooks as full native Devin hook coverage.
 // Native devin-cli hook runs carry no compat marker.
 func TestDevinCompatSourceMarksRelabelledClaudeEventsOnly(t *testing.T) {
@@ -234,25 +238,30 @@ func TestDevinCompatSourceMarksRelabelledClaudeEventsOnly(t *testing.T) {
 	if got := leaf(editEvent, "event", "action"); got != "file.modified" {
 		t.Fatalf("event.action = %q, want file.modified", got)
 	}
-	if got := leaf(editEvent, "raw", "beacon_compat_source"); got != "claude" {
-		t.Fatalf("relabelled edit raw.beacon_compat_source = %q, want claude", got)
+	if got := leaf(editEvent, "harness", "compat_source"); got != "claude" {
+		t.Fatalf("relabelled edit harness.compat_source = %q, want claude", got)
 	}
 
 	nativeLog := setupCursorCompatRun(t, "devin-cli", "prompt-submit")
 	runHookWithInput(t, runPromptSubmit, devinEvent("UserPromptSubmit", "d-native", map[string]interface{}{"prompt": "hi"}))
 	nativeEvent := lastEndpointEvent(t, nativeLog)
-	if got := leaf(nativeEvent, "raw", "beacon_compat_source"); got != "" {
-		t.Fatalf("native devin-cli raw.beacon_compat_source = %q, want empty", got)
+	if got := leaf(nativeEvent, "harness", "compat_source"); got != "" {
+		t.Fatalf("native devin-cli harness.compat_source = %q, want empty", got)
 	}
 }
 
 // Devin Local in Devin Desktop 3.16+ (and Devin CLI) executes ~/.codeium/windsurf/hooks.json
-// beside ~/.config/devin/config.json with DEVIN_PROJECT_DIR set. When Beacon's devin-cli user
-// hooks cover the event, the duplicate devin-desktop Cascade run writes nothing. Legacy Cascade
-// (no DEVIN_PROJECT_DIR) and machines without devin-cli user hooks keep recording normally.
+// beside ~/.config/devin/config.json with DEVIN_PROJECT_DIR, matching CLAUDE_PROJECT_DIR, and
+// DEVIN_TRACEPARENT set. When Beacon's devin-cli user hooks record the event live (prompt-submit,
+// pre-tool, post-tool), the duplicate devin-desktop Cascade run writes nothing. post_cascade_response
+// is kept because Devin's Stop hook carries no live reply text, and legacy Cascade (missing the
+// Devin hook env witnesses) and machines without devin-cli user hooks keep recording normally.
 func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
 	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
-	t.Cleanup(func() { duplicateDevinRun = false })
+	t.Cleanup(func() {
+		duplicateDevinRun = false
+		logging.SetCompatHookSource("")
+	})
 
 	allDevinHooks := map[string][]map[string]interface{}{
 		"UserPromptSubmit": {cortexGroup(beaconDevinHook("devin-cli", "prompt-submit"))},
@@ -260,7 +269,14 @@ func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
 		"Stop":             {cortexGroup(beaconDevinHook("devin-cli", "stop"))},
 	}
 
-	cases := []struct {
+	setDevinCascadeEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("DEVIN_PROJECT_DIR", "/repo")
+		t.Setenv("CLAUDE_PROJECT_DIR", "/repo")
+		t.Setenv("DEVIN_TRACEPARENT", "00-c54124491ff83ec3df767180a2959524-56e7eb204f9eabe6-01")
+	}
+
+	dedupCases := []struct {
 		name    string
 		command string
 		run     func(*cobra.Command, []string)
@@ -288,23 +304,12 @@ func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
 				"tool_info":         map[string]interface{}{"command_line": "echo hi"},
 			},
 		},
-		{
-			name:    "post_cascade_response",
-			command: "cascade-response",
-			run:     runCascadeResponse,
-			payload: map[string]interface{}{
-				"agent_action_name": "post_cascade_response",
-				"trajectory_id":     "walnut-opinion",
-				"execution_id":      "exec-1",
-				"tool_info":         map[string]interface{}{"response": "done"},
-			},
-		},
 	}
 
-	for _, tc := range cases {
+	for _, tc := range dedupCases {
 		t.Run("suppressed when Devin CLI hooks cover "+tc.name, func(t *testing.T) {
 			writeDevinUserConfig(t, allDevinHooks)
-			t.Setenv("DEVIN_PROJECT_DIR", "/repo")
+			setDevinCascadeEnv(t)
 			logPath := setupCursorCompatRun(t, "devin-desktop", tc.command)
 			runHookWithInput(t, tc.run, tc.payload)
 			if n := countEndpointEvents(t, logPath); n != 0 {
@@ -314,7 +319,7 @@ func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
 
 		t.Run("kept when Devin CLI hooks are absent for "+tc.name, func(t *testing.T) {
 			writeDevinUserConfig(t, nil)
-			t.Setenv("DEVIN_PROJECT_DIR", "/repo")
+			setDevinCascadeEnv(t)
 			logPath := setupCursorCompatRun(t, "devin-desktop", tc.command)
 			runHookWithInput(t, tc.run, tc.payload)
 			if n := countEndpointEvents(t, logPath); n != 1 {
@@ -325,17 +330,37 @@ func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
 			}
 		})
 
-		t.Run("kept for legacy Cascade without DEVIN_PROJECT_DIR on "+tc.name, func(t *testing.T) {
+		t.Run("kept for legacy Cascade with only inherited DEVIN_PROJECT_DIR on "+tc.name, func(t *testing.T) {
 			writeDevinUserConfig(t, allDevinHooks)
-			t.Setenv("DEVIN_PROJECT_DIR", "")
+			t.Setenv("DEVIN_PROJECT_DIR", "/repo")
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			t.Setenv("DEVIN_TRACEPARENT", "")
 			logPath := setupCursorCompatRun(t, "devin-desktop", tc.command)
 			runHookWithInput(t, tc.run, tc.payload)
 			if n := countEndpointEvents(t, logPath); n != 1 {
-				t.Fatalf("legacy Cascade %s wrote %d events, want 1", tc.name, n)
+				t.Fatalf("legacy Cascade %s with inherited DEVIN_PROJECT_DIR wrote %d events, want 1", tc.name, n)
 			}
 			if got := leaf(lastEndpointEvent(t, logPath), "harness", "name"); got != "devin-desktop" {
 				t.Fatalf("harness.name = %q, want devin-desktop", got)
 			}
 		})
 	}
+
+	t.Run("post_cascade_response is kept because Devin Stop carries no live reply", func(t *testing.T) {
+		writeDevinUserConfig(t, allDevinHooks)
+		setDevinCascadeEnv(t)
+		logPath := setupCursorCompatRun(t, "devin-desktop", "cascade-response")
+		runHookWithInput(t, runCascadeResponse, map[string]interface{}{
+			"agent_action_name": "post_cascade_response",
+			"trajectory_id":     "walnut-opinion",
+			"execution_id":      "exec-1",
+			"tool_info":         map[string]interface{}{"response": "done"},
+		})
+		if n := countEndpointEvents(t, logPath); n != 1 {
+			t.Fatalf("post_cascade_response wrote %d events, want 1 (live agent.message)", n)
+		}
+		if got := leaf(lastEndpointEvent(t, logPath), "event", "action"); got != "agent.message" {
+			t.Fatalf("event.action = %q, want agent.message", got)
+		}
+	})
 }
