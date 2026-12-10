@@ -68,6 +68,31 @@ func devinRecordsThisHook(command string, input map[string]interface{}) bool {
 	return settingsFileRunsHook(devinUserConfigPath(), event, command, devinCLIPlatform, "devin")
 }
 
+// devinRecordsCascadeHook reports whether Beacon's own Devin CLI hooks in ~/.config/devin/config.json
+// already cover the Cascade hook subcommand Devin Local (or Devin CLI) is running from
+// ~/.codeium/windsurf/hooks.json.
+//
+// Since Devin Desktop 3.16, Devin Local runs the Devin CLI engine and executes both
+// ~/.config/devin/config.json (devin-cli) and ~/.codeium/windsurf/hooks.json (devin-desktop) with
+// DEVIN_PROJECT_DIR set. Without suppression, prompts, shell commands, and replies are logged a
+// second time under devin-desktop beside the complete devin-cli record.
+//
+// Legacy Cascade never sets DEVIN_PROJECT_DIR (so runsUnderDevin is false), and a machine without
+// Beacon's Devin CLI user hooks keeps recording via the Cascade hooks so no events are lost.
+func devinRecordsCascadeHook(command string) bool {
+	switch command {
+	case "prompt-submit", "pre-tool", "post-tool":
+		return devinRecordsThisHook(command, nil)
+	case "cascade-response":
+		// Devin's Stop hook marks turn completion and devin sync records the assistant's reply under
+		// devin-cli; suppressing post_cascade_response when Stop is wired keeps the session under one
+		// harness name without duplicating the reply.
+		return devinRecordsThisHook("stop", nil)
+	default:
+		return false
+	}
+}
+
 // applyCompatHookSource tags events that arrived via a foreign hook configuration relabelled to
 // devin-cli (e.g. Devin executing ~/.claude/settings.json). Session sync's LiveCoverage checks
 // this marker so a session recorded only through Claude Code's matcher-narrowed hooks is not
